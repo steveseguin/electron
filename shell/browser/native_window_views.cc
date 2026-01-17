@@ -362,8 +362,10 @@ NativeWindowViews::NativeWindowViews(const gin_helper::Dictionary& options,
     if (maximizable_ && CanResize())
       frame_style |= WS_MAXIMIZEBOX;
 
-    // We should not show a frame for transparent window.
-    if (!thick_frame_) {
+    // For transparent windows, only strip WS_THICKFRAME if the user
+    // did not explicitly request resizable: true.
+    // See: https://github.com/electron/electron/issues/48554
+    if (!thick_frame_ && !resizable_) {
       frame_style &= ~(WS_THICKFRAME | WS_CAPTION);
       rounded_corner_ = false;
     } else {
@@ -1526,8 +1528,17 @@ void NativeWindowViews::SetBackgroundMaterial(const std::string& material) {
   if (base::win::GetVersion() < base::win::Version::WIN11_22H2)
     return;
 
+  // Transparent windows should not use background material - it causes
+  // black/opaque rendering on some hardware. Background material (Mica/Acrylic)
+  // is for non-transparent windows only.
+  // See: https://github.com/electron/electron/issues/48554
+  if (transparent())
+    return;
+
   DWM_SYSTEMBACKDROP_TYPE backdrop_type = GetBackdropFromString(material);
-  const bool is_translucent = backdrop_type != DWMSBT_NONE &&
+  // Defensive check: ensure transparent windows are never marked as translucent
+  const bool is_translucent = !transparent() &&
+                              backdrop_type != DWMSBT_NONE &&
                               backdrop_type != DWMSBT_AUTO && !has_frame();
 
   HWND hwnd = GetAcceleratedWidget();
