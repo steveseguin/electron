@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Custom Electron Build <noreply@anthropic.com>
+Date: Wed, 22 Jan 2026 00:00:00 +0000
+Subject: fix: allow resizable translucent windows to keep WS_THICKFRAME
+
+Chromium strips WS_THICKFRAME from translucent windows to avoid
+"blurring the contents behind the window". However, this prevents
+Electron transparent windows from being resized.
+
+This patch keeps WS_THICKFRAME when the window is resizable, allowing
+transparent frameless windows to be resized while still removing
+WS_CAPTION to avoid visual artifacts.
+
+See: https://github.com/electron/electron/issues/48554
+
+diff --git a/ui/views/widget/widget_hwnd_utils.cc b/ui/views/widget/widget_hwnd_utils.cc
+index 55e5b8a832c9c..bb7d43e332340 100644
+--- a/ui/views/widget/widget_hwnd_utils.cc
++++ b/ui/views/widget/widget_hwnd_utils.cc
+@@ -100,8 +100,15 @@ WindowStyles CalculateWindowStylesFromInitParams(
+           native_widget_delegate->IsDialogBox() ? WS_EX_DLGMODALFRAME : 0;
+
+       // See layered window comment below.
++      // For translucent windows, always remove WS_CAPTION to avoid visual
++      // artifacts. However, keep WS_THICKFRAME if the window should be
++      // resizable - this allows Electron transparent windows to be resized.
++      // See: https://github.com/electron/electron/issues/48554
+       if (is_translucent) {
+-        styles.style &= static_cast<DWORD>(~(WS_THICKFRAME | WS_CAPTION));
++        styles.style &= static_cast<DWORD>(~WS_CAPTION);
++        if (!widget_delegate->CanResize()) {
++          styles.style &= static_cast<DWORD>(~WS_THICKFRAME);
++        }
+       }
+       break;
+     }
