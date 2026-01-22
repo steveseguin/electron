@@ -24,7 +24,6 @@
 #include "base/memory/raw_ref.h"
 #include "base/numerics/ranges.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/task/single_thread_task_runner.h"
 #include "content/public/browser/desktop_media_id.h"
 #include "content/public/common/color_parser.h"
 #include "shell/browser/api/electron_api_system_preferences.h"
@@ -426,33 +425,6 @@ NativeWindowViews::NativeWindowViews(const gin_helper::Dictionary& options,
   else
     last_window_state_ = ui::mojom::WindowShowState::kNormal;
 
-  // For transparent windows, we need to explicitly set is_translucent_ to false
-  // in the message handler. During widget initialization, transparent windows
-  // get is_translucent_ = true (because params.opacity == kTranslucent), which
-  // causes the Win11 background material patch to call DefWindowProc with -1
-  // on focus events, resulting in black/grey backgrounds on some hardware.
-  // See: https://github.com/electron/electron/issues/48554
-  //
-  // We post this as a task to ensure it runs AFTER widget initialization is
-  // complete, since is_translucent_ may be set again during widget setup.
-  if (transparent()) {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](base::WeakPtr<NativeWindow> weak_this) {
-              if (!weak_this)
-                return;
-              auto* views_window =
-                  static_cast<NativeWindowViews*>(weak_this.get());
-              auto* desktop_window_tree_host =
-                  static_cast<ElectronDesktopWindowTreeHostWin*>(
-                      views_window->GetNativeWindow()->GetHost());
-              if (desktop_window_tree_host) {
-                desktop_window_tree_host->SetIsTranslucent(false);
-              }
-            },
-            GetWeakPtr()));
-  }
 #endif
 
   // Listen to mouse events.
