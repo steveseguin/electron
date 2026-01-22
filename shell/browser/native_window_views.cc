@@ -424,6 +424,21 @@ NativeWindowViews::NativeWindowViews(const gin_helper::Dictionary& options,
     last_window_state_ = ui::mojom::WindowShowState::kFullscreen;
   else
     last_window_state_ = ui::mojom::WindowShowState::kNormal;
+
+  // For transparent windows, we need to explicitly set is_translucent_ to false
+  // in the message handler. During widget initialization, transparent windows
+  // get is_translucent_ = true (because params.opacity == kTranslucent), which
+  // causes the Win11 background material patch to call DefWindowProc with -1
+  // on focus events, resulting in black/grey backgrounds on some hardware.
+  // See: https://github.com/electron/electron/issues/48554
+  if (transparent()) {
+    auto* desktop_window_tree_host =
+        static_cast<ElectronDesktopWindowTreeHostWin*>(
+            GetNativeWindow()->GetHost());
+    if (desktop_window_tree_host) {
+      desktop_window_tree_host->SetIsTranslucent(false);
+    }
+  }
 #endif
 
   // Listen to mouse events.
@@ -1010,16 +1025,17 @@ void NativeWindowViews::MoveTop() {
 }
 
 bool NativeWindowViews::CanResize() const {
-  // Return resizable_ on all platforms (fixes transparent window resize)
-  // See: https://github.com/electron/electron/issues/48554
+#if BUILDFLAG(IS_WIN)
+  // PR #49428: Frameless windows use hit-test based resize, not WS_THICKFRAME
+  // See: https://github.com/electron/electron/pull/49428
+  return has_frame() ? resizable_ && thick_frame_ : resizable_;
+#else
   return resizable_;
+#endif
 }
 
 bool NativeWindowViews::IsResizable() const {
-#if BUILDFLAG(IS_WIN)
-  if (has_frame())
-    return ::GetWindowLong(GetAcceleratedWidget(), GWL_STYLE) & WS_THICKFRAME;
-#endif
+  // PR #49428: Simplified - delegates to CanResize()
   return CanResize();
 }
 
@@ -1539,17 +1555,14 @@ void NativeWindowViews::SetBackgroundMaterial(const std::string& material) {
   if (base::win::GetVersion() < base::win::Version::WIN11_22H2)
     return;
 
-  // Transparent windows should not use background material - it causes
-  // black/opaque rendering on some hardware. Background material (Mica/Acrylic)
-  // is for non-transparent windows only.
+  // Transparent windows should not use background material (Mica/Acrylic).
+  // Background materials are for non-transparent windows only.
   // See: https://github.com/electron/electron/issues/48554
   if (transparent())
     return;
 
   DWM_SYSTEMBACKDROP_TYPE backdrop_type = GetBackdropFromString(material);
-  // Defensive check: ensure transparent windows are never marked as translucent
-  const bool is_translucent = !transparent() &&
-                              backdrop_type != DWMSBT_NONE &&
+  const bool is_translucent = backdrop_type != DWMSBT_NONE &&
                               backdrop_type != DWMSBT_AUTO && !has_frame();
 
   HWND hwnd = GetAcceleratedWidget();
