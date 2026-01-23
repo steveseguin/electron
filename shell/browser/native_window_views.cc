@@ -24,6 +24,7 @@
 #include "base/memory/raw_ref.h"
 #include "base/numerics/ranges.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
 #include "content/public/browser/desktop_media_id.h"
 #include "content/public/common/color_parser.h"
 #include "shell/browser/api/electron_api_system_preferences.h"
@@ -425,6 +426,37 @@ NativeWindowViews::NativeWindowViews(const gin_helper::Dictionary& options,
   else
     last_window_state_ = ui::mojom::WindowShowState::kNormal;
 
+  // For transparent windows, we need to set is_translucent_ to false in the
+  // message handler. The is_translucent_ flag causes the Win11 background
+  // material patch to call DefWindowProc(WM_NCACTIVATE, ..., -1) on focus
+  // events, resulting in black/grey backgrounds on some hardware.
+  //
+  // Note: We still need params.opacity = kTranslucent (set earlier) because
+  // that triggers the necessary DwmExtendFrameIntoClientArea call. But we
+  // set is_translucent_ = false afterward to avoid the focus event issue.
+  //
+  // The Chromium patch in widget_hwnd_utils.cc keeps WS_THICKFRAME for
+  // resizable translucent windows, so resize still works.
+  //
+  // See: https://github.com/electron/electron/issues/48554
+  if (transparent()) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<NativeWindow> weak_this) {
+              if (!weak_this)
+                return;
+              auto* views_window =
+                  static_cast<NativeWindowViews*>(weak_this.get());
+              auto* desktop_window_tree_host =
+                  static_cast<ElectronDesktopWindowTreeHostWin*>(
+                      views_window->GetNativeWindow()->GetHost());
+              if (desktop_window_tree_host) {
+                desktop_window_tree_host->SetIsTranslucent(false);
+              }
+            },
+            GetWeakPtr()));
+  }
 #endif
 
   // Listen to mouse events.
