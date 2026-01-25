@@ -304,6 +304,26 @@ NativeWindowViews::NativeWindowViews(const gin_helper::Dictionary& options,
   widget()->SetNativeWindowProperty(kNativeWindowKey.c_str(), this);
   widget()->OnSizeConstraintsChanged();
 
+#if BUILDFLAG(IS_WIN)
+  // For transparent windows, we need is_translucent_ = false to prevent
+  // WM_NCACTIVATE from calling DefWindowProc with -1 lParam, which causes
+  // black/grey backgrounds on Windows 11.
+  //
+  // OnCreate already called DwmExtendFrameIntoClientArea (due to
+  // params.opacity = kTranslucent), so we just need to clear the flag now,
+  // BEFORE the window is shown and WM_NCACTIVATE is received.
+  //
+  // See: https://github.com/electron/electron/issues/48554
+  if (transparent()) {
+    auto* desktop_window_tree_host =
+        static_cast<ElectronDesktopWindowTreeHostWin*>(
+            GetNativeWindow()->GetHost());
+    if (desktop_window_tree_host) {
+      desktop_window_tree_host->SetIsTranslucent(false);
+    }
+  }
+#endif
+
   const bool fullscreen = options.ValueOrDefault(options::kFullscreen, false);
 
   std::string window_type;
@@ -425,38 +445,6 @@ NativeWindowViews::NativeWindowViews(const gin_helper::Dictionary& options,
     last_window_state_ = ui::mojom::WindowShowState::kFullscreen;
   else
     last_window_state_ = ui::mojom::WindowShowState::kNormal;
-
-  // For transparent windows, we need to set is_translucent_ to false in the
-  // message handler. The is_translucent_ flag causes the Win11 background
-  // material patch to call DefWindowProc(WM_NCACTIVATE, ..., -1) on focus
-  // events, resulting in black/grey backgrounds on some hardware.
-  //
-  // Note: We still need params.opacity = kTranslucent (set earlier) because
-  // that triggers the necessary DwmExtendFrameIntoClientArea call. But we
-  // set is_translucent_ = false afterward to avoid the focus event issue.
-  //
-  // The Chromium patch in widget_hwnd_utils.cc keeps WS_THICKFRAME for
-  // resizable translucent windows, so resize still works.
-  //
-  // See: https://github.com/electron/electron/issues/48554
-  if (transparent()) {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](base::WeakPtr<NativeWindow> weak_this) {
-              if (!weak_this)
-                return;
-              auto* views_window =
-                  static_cast<NativeWindowViews*>(weak_this.get());
-              auto* desktop_window_tree_host =
-                  static_cast<ElectronDesktopWindowTreeHostWin*>(
-                      views_window->GetNativeWindow()->GetHost());
-              if (desktop_window_tree_host) {
-                desktop_window_tree_host->SetIsTranslucent(false);
-              }
-            },
-            GetWeakPtr()));
-  }
 #endif
 
   // Listen to mouse events.
