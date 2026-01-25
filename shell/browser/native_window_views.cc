@@ -1786,11 +1786,17 @@ void NativeWindowViews::OnWidgetActivationChanged(views::Widget* changed_widget,
   // set.
   UpdateWindowAccentColor(active);
 
-  // For transparent frameless resizable windows, hide the thick frame border
-  // when unfocused to maintain the transparent overlay appearance.
+  // For transparent frameless resizable windows, hide the border when
+  // unfocused to maintain the transparent overlay appearance.
   // Show it when focused so the user can resize the window.
   if (transparent() && !has_frame() && resizable_) {
-    FlipWindowStyle(GetAcceleratedWidget(), active, WS_THICKFRAME);
+    HWND hwnd = GetAcceleratedWidget();
+    // Toggle WS_THICKFRAME for resize hit-testing
+    FlipWindowStyle(hwnd, active, WS_THICKFRAME);
+    // Toggle DWM border visibility (DWMWA_COLOR_NONE = invisible)
+    COLORREF border_color = active ? DWMWA_COLOR_DEFAULT : DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_color,
+                          sizeof(border_color));
   }
 #endif
 
