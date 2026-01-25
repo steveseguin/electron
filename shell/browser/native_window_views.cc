@@ -1773,6 +1773,13 @@ void NativeWindowViews::OnWidgetActivationChanged(views::Widget* changed_widget,
   // Update accent color based on activation state when no explicit color is
   // set.
   UpdateWindowAccentColor(active);
+
+  // For transparent frameless resizable windows, hide the thick frame border
+  // when unfocused to maintain the transparent overlay appearance.
+  // Show it when focused so the user can resize the window.
+  if (transparent() && !has_frame() && resizable_) {
+    FlipWindowStyle(GetAcceleratedWidget(), active, WS_THICKFRAME);
+  }
 #endif
 
   // Hide menu bar when window is blurred.
