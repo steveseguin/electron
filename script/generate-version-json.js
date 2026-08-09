@@ -18,12 +18,16 @@ const {
   patch
 } = parsed;
 
+const lastPrereleaseIdentifier = parsed.prerelease.at(-1);
+const prereleaseNumber = Number.isSafeInteger(lastPrereleaseIdentifier) ?
+  lastPrereleaseIdentifier : 0;
+
 fs.writeFileSync(outputPath, JSON.stringify({
   full_version: currentVersion,
   major,
   minor,
   patch,
   prerelease,
-  prerelease_number: prerelease ? parsed.prerelease[parsed.prerelease.length - 1] : '0',
+  prerelease_number: prereleaseNumber,
   has_prerelease: prerelease === '' ? 0 : 1
 }, null, 2));
