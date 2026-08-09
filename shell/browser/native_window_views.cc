@@ -1635,6 +1635,15 @@ bool NativeWindowViews::IsSnapped() const {
 }
 
 void NativeWindowViews::SetBackgroundMaterial(const std::string& material) {
+#if BUILDFLAG(IS_WIN)
+  // Mica and Acrylic are incompatible with a fully transparent window. Store
+  // "none" as well so later DWM inset decisions do not treat material as active.
+  if (transparent()) {
+    NativeWindow::SetBackgroundMaterial("none");
+    return;
+  }
+#endif
+
   NativeWindow::SetBackgroundMaterial(material);
 
 #if BUILDFLAG(IS_WIN)

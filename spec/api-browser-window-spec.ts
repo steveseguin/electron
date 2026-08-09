@@ -7690,6 +7690,62 @@ describe('BrowserWindow module', () => {
       }
     );
 
+    ifit(process.platform === 'win32' && hasCapturableScreen())(
+      'ignores background material for transparent windows',
+      async () => {
+        const display = screen.getPrimaryDisplay();
+        const backgroundWindow = new BrowserWindow({
+          ...display.bounds,
+          frame: false,
+          backgroundColor: HexColors.GREEN,
+          hasShadow: false
+        });
+        await backgroundWindow.loadURL('data:text/html,<html></html>');
+
+        const foregroundWindow = new BrowserWindow({
+          width: 400,
+          height: 300,
+          transparent: true,
+          frame: false,
+          backgroundMaterial: 'mica',
+          hasShadow: false
+        });
+        const colorFile = path.join(__dirname, 'fixtures', 'pages', 'half-background-color.html');
+        await foregroundWindow.loadFile(colorFile);
+        foregroundWindow.setAlwaysOnTop(true);
+
+        foregroundWindow.setBackgroundMaterial('acrylic');
+        const maximized = once(foregroundWindow, 'maximize');
+        foregroundWindow.maximize();
+        await maximized;
+
+        const screenCapture = new ScreenCapture(display);
+        const expectTransparentHalf = async () => {
+          await screenCapture.expectColorAtPointOnDisplayMatches(HexColors.GREEN, (size) => ({
+            x: size.width / 4,
+            y: size.height / 2
+          }));
+          await screenCapture.expectColorAtPointOnDisplayMatches(HexColors.RED, (size) => ({
+            x: (size.width * 3) / 4,
+            y: size.height / 2
+          }));
+        };
+
+        await expectTransparentHalf();
+        const blurred = once(foregroundWindow, 'blur');
+        backgroundWindow.focus();
+        await blurred;
+        await expectTransparentHalf();
+
+        foregroundWindow.setResizable(false);
+        foregroundWindow.setResizable(true);
+        const focused = once(foregroundWindow, 'focus');
+        foregroundWindow.focus();
+        await focused;
+        await expectTransparentHalf();
+      }
+    );
+
     // FIXME(codebytere): figure out why these are failing on MAS arm64.
     ifit(hasCapturableScreen() && !(process.mas && process.arch === 'arm64'))(
       'Allows setting a transparent window via CSS',

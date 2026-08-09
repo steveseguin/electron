@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steve Seguin <steve@seguin.email>
+Date: Sun, 9 Aug 2026 13:28:29 -0400
+Subject: feat(electroncapture): cap video encoder quantizers at qp20
+
+
+diff --git a/media/gpu/windows/d3d12_video_encode_av1_delegate.cc b/media/gpu/windows/d3d12_video_encode_av1_delegate.cc
+index ea9a97ccb32a4c76e178625db515db2859775ae1..6a98ea76abf008e01fd80272da2b4be2169d11c9 100644
+--- a/media/gpu/windows/d3d12_video_encode_av1_delegate.cc
++++ b/media/gpu/windows/d3d12_video_encode_av1_delegate.cc
+@@ -25,11 +25,9 @@ namespace {
+ constexpr uint32_t kDefaultOrderHintBitsMinus1 = 7;
+ constexpr uint32_t kPrimaryRefNone = 7;
+ 
+-// Default value from
+-// //third_party/webrtc/modules/video_coding/codecs/av1/libaom_av1_encoder.cc,
+-constexpr uint8_t kAV1MinQuantizer = 10;
+-// //third_party/webrtc/media/engine/webrtc_video_engine.h.
+-constexpr uint8_t kAV1MaxQuantizer = 56;
++// Match the custom build's high-quality QP range.
++constexpr uint8_t kAV1MinQuantizer = 0;
++constexpr uint8_t kAV1MaxQuantizer = 20;
+ 
+ // Sensible default values for CDEF taken from
+ // https://github.com/intel/libva-utils/blob/master/encode/av1encode.c
+diff --git a/media/gpu/windows/mf_video_encoder_util.h b/media/gpu/windows/mf_video_encoder_util.h
+index 95b89e9a3a0a140bcb9b6a281a748798cadda850..a74c5603ecd79043eb2b1017f65bb58701c3cabd 100644
+--- a/media/gpu/windows/mf_video_encoder_util.h
++++ b/media/gpu/windows/mf_video_encoder_util.h
+@@ -97,30 +97,19 @@ static constexpr int kH26xMaxQp = 51;
+ static constexpr uint64_t kVP9MaxQIndex = 255;
+ static constexpr uint64_t kAV1MaxQIndex = 255;
+ 
+-// Quantizer parameter used in libvpx vp9 rate control, whose range is 0-63.
+-// These are based on WebRTC's defaults, cite from
+-// third_party/webrtc/media/engine/webrtc_video_engine.h.
+-static constexpr uint8_t kVP9MinQuantizer = 2;
+-static constexpr uint8_t kVP9MaxQuantizer = 56;
+-// Default value from
+-// //third_party/webrtc/modules/video_coding/codecs/av1/libaom_av1_encoder.cc,
+-static constexpr uint8_t kAV1MinQuantizer = 10;
+-// //third_party/webrtc/media/engine/webrtc_video_engine.h.
+-static constexpr uint8_t kAV1MaxQuantizer = 56;
+-
+-// The range for the quantization parameter is determined by examining the
+-// estimated QP values from the SW bitrate controller in various encoding
+-// scenarios.
+-static constexpr uint8_t kH264MinQuantizer = 16;
+-static constexpr uint8_t kH264MaxQuantizer = 51;
++// Keep hardware encoders in the custom build's high-quality QP 0-20 range.
++// Drivers may still clamp the requested minimum to a supported value.
++static constexpr uint8_t kVP9MinQuantizer = 0;
++static constexpr uint8_t kVP9MaxQuantizer = 20;
++static constexpr uint8_t kAV1MinQuantizer = 0;
++static constexpr uint8_t kAV1MaxQuantizer = 20;
++
++static constexpr uint8_t kH264MinQuantizer = 0;
++static constexpr uint8_t kH264MaxQuantizer = 20;
+ 
+ #if BUILDFLAG(ENABLE_PLATFORM_HEVC)
+-// For H.265, ideally we may reuse Min/MaxQp for H.264 from
+-// media/gpu/vaapi/h264_vaapi_video_encoder_delegate.cc. However
+-// test shows most of the drivers require a min QP of 10 to reach
+-// target bitrate especially at low resolution.
+-static constexpr uint8_t kH265MinQuantizer = 10;
+-static constexpr uint8_t kH265MaxQuantizer = 42;
++static constexpr uint8_t kH265MinQuantizer = 0;
++static constexpr uint8_t kH265MaxQuantizer = 20;
+ #endif  // BUILDFLAG(ENABLE_PLATFORM_HEVC)
+ 
+ // Returns true if |qp| is a valid quantizer parameter for |codec|.
+diff --git a/media/video/av1_video_encoder.cc b/media/video/av1_video_encoder.cc
+index afdd09bb623d332eef557116eaa3a2c12efea346..d115f751aed457e6dd9c2df10473e1023ae7f79f 100644
+--- a/media/video/av1_video_encoder.cc
++++ b/media/video/av1_video_encoder.cc
+@@ -153,8 +153,9 @@ EncoderStatus SetUpAomConfig(VideoCodecProfile profile,
+   config.g_pass = AOM_RC_ONE_PASS;
+   // libaom encoding is performed synchronously.
+   config.g_lag_in_frames = 0;
+-  config.rc_max_quantizer = 56;
+-  config.rc_min_quantizer = 10;
++  // Preserve detail for capture-oriented workloads in the custom build.
++  config.rc_max_quantizer = 20;
++  config.rc_min_quantizer = 0;
+   // Only if latency_mode is real time, a frame might be dropped.
+   config.rc_dropframe_thresh =
+       opts.latency_mode == VideoEncoder::LatencyMode::Realtime
+@@ -202,7 +203,7 @@ EncoderStatus SetUpAomConfig(VideoCodecProfile profile,
+         config.rc_end_usage = AOM_CBR;
+         // Allow the whole AV1 quantizer range to be used.
+         config.rc_max_quantizer = 63;
+-        config.rc_min_quantizer = 1;
++        config.rc_min_quantizer = 0;
+         break;
+     }
+     if (bitrate.target_bps() != 0) {
+diff --git a/media/video/vpx_video_encoder.cc b/media/video/vpx_video_encoder.cc
+index 6b0df913d8bdb96ab7c0b6c50a8de59e40541169..19c1f64133d66b3d54143011fc14ef6e65c9a664 100644
+--- a/media/video/vpx_video_encoder.cc
++++ b/media/video/vpx_video_encoder.cc
+@@ -82,17 +82,9 @@ EncoderStatus SetUpVpxConfig(const VideoEncoder::Options& opts,
+   config->g_pass = VPX_RC_ONE_PASS;
+   // libvpx encoding is performed synchronously.
+   config->g_lag_in_frames = 0;
+-  config->rc_max_quantizer = 58;
+-  // Increase min QP to 12 for vp8 screen sharing; It reduces the encoding
+-  // bitrate on static content and thus helps reduce big overshoot on slide
+-  // change. This optimization is cited from libwebRTC.
+-  // third_party/webrtc/modules/video_coding/codecs/vp8/libvpx_vp8_encoder.cc.
+-  // TODO(bugs.webrtc.org/15785): Set min quantizer for screen content in VP9.
+-  config->rc_min_quantizer = 2;
+-  if (profile == VP8PROFILE_ANY &&
+-      opts.content_hint == VideoEncoder::ContentHint::Screen) {
+-    config->rc_min_quantizer = 12;
+-  }
++  // Preserve detail for capture-oriented workloads in the custom build.
++  config->rc_max_quantizer = 20;
++  config->rc_min_quantizer = 0;
+   config->rc_resize_allowed = 0;
+   config->rc_undershoot_pct = 50;
+   config->rc_overshoot_pct = 50;

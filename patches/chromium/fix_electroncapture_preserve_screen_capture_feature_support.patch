@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steve Seguin <steve@seguin.email>
+Date: Sun, 9 Aug 2026 15:06:33 -0400
+Subject: fix(electroncapture): preserve screen capture feature support
+
+
+diff --git a/media/webrtc/webrtc_features.cc b/media/webrtc/webrtc_features.cc
+index 8e650078a58166e7039d840cf1c5b69a17e7c30e..949a36fab15b94a892b3712d37b009e10dfff24b 100644
+--- a/media/webrtc/webrtc_features.cc
++++ b/media/webrtc/webrtc_features.cc
+@@ -17,7 +17,7 @@ namespace features {
+ // Windows.Graphics.Capture API based screen capturer, if it is available.
+ BASE_FEATURE(kWebRtcAllowWgcScreenCapturer,
+              "AllowWgcScreenCapturer",
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // When enabled we will tell WebRTC that we want to use the 0Hz mode of the
+ // Windows.Graphics.Capture API based {Screen/Window} capturer, if the WGC
+diff --git a/third_party/blink/renderer/modules/mediastream/media_track_supported_constraints.idl b/third_party/blink/renderer/modules/mediastream/media_track_supported_constraints.idl
+index 1d3240b513c961434534b3f0837ceb6df50cb8af..9b3443d64409575bf9d9d3a5e6f0be604eb74301 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_track_supported_constraints.idl
++++ b/third_party/blink/renderer/modules/mediastream/media_track_supported_constraints.idl
+@@ -55,6 +55,7 @@ dictionary MediaTrackSupportedConstraints {
+ 
+     // Screen Capture API
+     // https://w3c.github.io/mediacapture-screen-share/#extensions-to-mediatracksupportedconstraints
++    boolean cursor = true;
+     boolean displaySurface = true;
+     boolean suppressLocalAudioPlayback = true;
+     [RuntimeEnabled=RestrictOwnAudio] boolean restrictOwnAudio = true;

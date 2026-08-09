@@ -13,6 +13,8 @@ if (parsed.prerelease && parsed.prerelease.length > 0) {
 }
 
 const { major, minor, patch } = parsed;
+const lastPrereleaseIdentifier = parsed.prerelease.at(-1);
+const prereleaseNumber = Number.isSafeInteger(lastPrereleaseIdentifier) ? lastPrereleaseIdentifier : 0;
 
 fs.writeFileSync(
   outputPath,
@@ -23,7 +25,7 @@ fs.writeFileSync(
       minor,
       patch,
       prerelease,
-      prerelease_number: prerelease ? parsed.prerelease[parsed.prerelease.length - 1] : '0',
+      prerelease_number: prereleaseNumber,
       has_prerelease: prerelease === '' ? 0 : 1
     },
     null,

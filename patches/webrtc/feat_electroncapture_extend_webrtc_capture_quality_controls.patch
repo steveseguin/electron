@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steve Seguin <steve@seguin.email>
+Date: Sun, 9 Aug 2026 13:28:25 -0400
+Subject: feat(electroncapture): extend WebRTC capture quality controls
+
+
+diff --git a/media/engine/webrtc_video_engine.cc b/media/engine/webrtc_video_engine.cc
+index 14e0ce7f7631bfd8fcb1fead0f7d5aae63343864..3be63367739f974a756be97bb8bd65175c6b3b09 100644
+--- a/media/engine/webrtc_video_engine.cc
++++ b/media/engine/webrtc_video_engine.cc
+@@ -111,7 +111,8 @@ constexpr int64_t kUnsignaledSsrcCooldownMs = kNumMillisecsPerSec / 2;
+ 
+ // This constant is really an on/off, lower-level configurable NACK history
+ // duration hasn't been implemented.
+-const int kNackHistoryMs = 1000;
++// Retain sent packets for two minutes in the custom capture build.
++const int kNackHistoryMs = 120000;
+ 
+ // Minimum time interval for logging stats.
+ const int64_t kStatsLogIntervalMs = 10000;
+@@ -1992,6 +1993,16 @@ bool WebRtcVideoSendChannel::WebRtcVideoSendStream::SetVideoSend(
+ DegradationPreference
+ WebRtcVideoSendChannel::WebRtcVideoSendStream::GetDegradationPreference()
+     const {
++  if (env_.field_trials().IsEnabled("WebRTC-DisableAdaptiveScaling")) {
++    return DegradationPreference::DISABLED;
++  }
++  if (env_.field_trials().IsEnabled("WebRTC-LockResolution")) {
++    return DegradationPreference::MAINTAIN_RESOLUTION;
++  }
++  if (env_.field_trials().IsEnabled("WebRTC-LockFramerate")) {
++    return DegradationPreference::MAINTAIN_FRAMERATE;
++  }
++
+   // Do not adapt resolution for screen content as this will likely
+   // result in blurry and unreadable text.
+   // `this` acts like a VideoSource to make sure SinkWants are handled on the
+diff --git a/media/engine/webrtc_video_engine_unittest.cc b/media/engine/webrtc_video_engine_unittest.cc
+index ad64a61653038415f6377d9426c22286c661ee43..6d0c3272256bb8d46d91dd04df79a98136e1d7b2 100644
+--- a/media/engine/webrtc_video_engine_unittest.cc
++++ b/media/engine/webrtc_video_engine_unittest.cc
+@@ -4221,6 +4221,45 @@ TEST_F(WebRtcVideoChannelWithBalancedDegradationTest,
+   TestDegradationPreference(kResolutionScalingEnabled, kFpsScalingEnabled);
+ }
+ 
++class WebRtcVideoChannelWithAdaptiveScalingDisabledTest
++    : public WebRtcVideoChannelTest {
++ public:
++  WebRtcVideoChannelWithAdaptiveScalingDisabledTest()
++      : WebRtcVideoChannelTest("WebRTC-DisableAdaptiveScaling/Enabled/") {}
++};
++
++TEST_F(WebRtcVideoChannelWithAdaptiveScalingDisabledTest,
++       DisablesResolutionAndFramerateScaling) {
++  TestDegradationPreference(/*resolution_scaling_enabled=*/false,
++                            /*fps_scaling_enabled=*/false);
++}
++
++class WebRtcVideoChannelWithLockedResolutionTest
++    : public WebRtcVideoChannelTest {
++ public:
++  WebRtcVideoChannelWithLockedResolutionTest()
++      : WebRtcVideoChannelTest("WebRTC-LockResolution/Enabled/") {}
++};
++
++TEST_F(WebRtcVideoChannelWithLockedResolutionTest,
++       DisablesResolutionScalingOnly) {
++  TestDegradationPreference(/*resolution_scaling_enabled=*/false,
++                            /*fps_scaling_enabled=*/true);
++}
++
++class WebRtcVideoChannelWithLockedFramerateTest
++    : public WebRtcVideoChannelTest {
++ public:
++  WebRtcVideoChannelWithLockedFramerateTest()
++      : WebRtcVideoChannelTest("WebRTC-LockFramerate/Enabled/") {}
++};
++
++TEST_F(WebRtcVideoChannelWithLockedFramerateTest,
++       DisablesFramerateScalingOnly) {
++  TestDegradationPreference(/*resolution_scaling_enabled=*/true,
++                            /*fps_scaling_enabled=*/false);
++}
++
+ TEST_F(WebRtcVideoChannelTest, AdaptsOnOveruse) {
+   TestCpuAdaptation(true, false);
+ }
+@@ -4429,7 +4468,7 @@ TEST_F(WebRtcVideoChannelTest, SetDefaultSendCodecs) {
+   const VideoSendStream::Config& config = stream->GetConfig();
+ 
+   // Make sure NACK and FEC are enabled on the correct payload types.
+-  EXPECT_EQ(1000, config.rtp.nack.rtp_history_ms);
++  EXPECT_EQ(120000, config.rtp.nack.rtp_history_ms);
+   EXPECT_EQ(GetEngineCodec("ulpfec").id, config.rtp.ulpfec.ulpfec_payload_type);
+   EXPECT_EQ(GetEngineCodec("red").id, config.rtp.ulpfec.red_payload_type);
+ 
+diff --git a/modules/video_coding/frame_helpers.cc b/modules/video_coding/frame_helpers.cc
+index c4a502e8102c83aa9334e5e4d9691c718e59efb9..5ea8e3a0d068ba66781b6fd1313f924a2f5bb3f5 100644
+--- a/modules/video_coding/frame_helpers.cc
++++ b/modules/video_coding/frame_helpers.cc
+@@ -27,7 +27,7 @@
+ namespace webrtc {
+ 
+ namespace {
+-constexpr TimeDelta kMaxVideoDelay = TimeDelta::Millis(10000);
++constexpr TimeDelta kMaxVideoDelay = TimeDelta::Seconds(600);
+ }  // namespace
+ 
+ bool FrameHasBadRenderTiming(Timestamp render_time, Timestamp now) {
+diff --git a/modules/video_coding/frame_helpers_unittest.cc b/modules/video_coding/frame_helpers_unittest.cc
+index 74bf6fe5914bccdd9d391bf3269226785ccd15fa..e3b9367e3e5a39fa032db389e7efa49503917053 100644
+--- a/modules/video_coding/frame_helpers_unittest.cc
++++ b/modules/video_coding/frame_helpers_unittest.cc
+@@ -18,6 +18,7 @@
+ 
+ #include "absl/container/inlined_vector.h"
+ #include "api/scoped_refptr.h"
++#include "api/units/time_delta.h"
+ #include "api/units/timestamp.h"
+ #include "api/video/corruption_detection/frame_instrumentation_data.h"
+ #include "api/video/encoded_frame.h"
+@@ -50,19 +51,28 @@ EncodedFrame CreateEncodedImageOfSizeN(size_t n, uint8_t x) {
+ }
+ 
+ TEST(FrameHasBadRenderTimingTest, LargePositiveFrameDelayIsBad) {
+-  Timestamp render_time = Timestamp::Seconds(12);
++  Timestamp render_time = Timestamp::Seconds(601);
+   Timestamp now = Timestamp::Seconds(0);
+ 
+   EXPECT_TRUE(FrameHasBadRenderTiming(render_time, now));
+ }
+ 
+ TEST(FrameHasBadRenderTimingTest, LargeNegativeFrameDelayIsBad) {
+-  Timestamp render_time = Timestamp::Seconds(12);
+-  Timestamp now = Timestamp::Seconds(24);
++  Timestamp render_time = Timestamp::Seconds(1);
++  Timestamp now = Timestamp::Seconds(602);
+ 
+   EXPECT_TRUE(FrameHasBadRenderTiming(render_time, now));
+ }
+ 
++TEST(FrameHasBadRenderTimingTest, TenMinuteFrameDelayIsAccepted) {
++  Timestamp render_time = Timestamp::Seconds(600);
++  Timestamp now = Timestamp::Zero();
++
++  EXPECT_FALSE(FrameHasBadRenderTiming(render_time, now));
++  EXPECT_FALSE(TargetVideoDelayIsTooLarge(TimeDelta::Seconds(600)));
++  EXPECT_TRUE(TargetVideoDelayIsTooLarge(TimeDelta::Seconds(601)));
++}
++
+ TEST(FrameInstrumentationDataTest,
+      CombinedFrameHasSameDataAsHighestSpatialLayer) {
+   // Assume L2T1 scalability mode.
+diff --git a/modules/video_coding/nack_requester.cc b/modules/video_coding/nack_requester.cc
+index ff8a98fe9b80ffd7a37ec61fd66b2dbc0fc445fb..eaea7c27313d889e1506e2aae5cfbeefe34a9741 100644
+--- a/modules/video_coding/nack_requester.cc
++++ b/modules/video_coding/nack_requester.cc
+@@ -31,8 +31,11 @@
+ namespace webrtc {
+ 
+ namespace {
+-constexpr int kMaxPacketAge = 10'000;
+-constexpr int kMaxNackPackets = 1000;
++// RTP sequence numbers are 16-bit and ordering becomes ambiguous at half the
++// range. Keep this below 32768; the old custom value of 120000 wrapped.
++constexpr int kMaxPacketAge = 32'000;
++constexpr int kMaxNackPackets = 10'000;
++static_assert(kMaxPacketAge < (1 << 15));
+ constexpr TimeDelta kDefaultRtt = TimeDelta::Millis(100);
+ // Number of times a packet can be nacked before giving up. Nack is sent at most
+ // every RTT.
+diff --git a/modules/video_coding/nack_requester_unittest.cc b/modules/video_coding/nack_requester_unittest.cc
+index 3ce8263ded0fe943fe8ad3638977d2e6ec3ab496..ea14c66d329d1a5bea4207404e78668b99cf9ea0 100644
+--- a/modules/video_coding/nack_requester_unittest.cc
++++ b/modules/video_coding/nack_requester_unittest.cc
+@@ -186,14 +186,14 @@ TEST_F(TestNackRequester, ResendPacketMaxRetries) {
+ TEST_F(TestNackRequester, TooLargeNackList) {
+   NackRequester& nack_module = CreateNackModule();
+   nack_module.OnReceivedPacket(0);
+-  nack_module.OnReceivedPacket(1001);
+-  EXPECT_EQ(1000u, sent_nacks_.size());
++  nack_module.OnReceivedPacket(10001);
++  EXPECT_EQ(10000u, sent_nacks_.size());
+   EXPECT_EQ(0, keyframes_requested_);
+-  nack_module.OnReceivedPacket(1003);
+-  EXPECT_EQ(1000u, sent_nacks_.size());
++  nack_module.OnReceivedPacket(10003);
++  EXPECT_EQ(10000u, sent_nacks_.size());
+   EXPECT_EQ(1, keyframes_requested_);
+-  nack_module.OnReceivedPacket(1004);
+-  EXPECT_EQ(1000u, sent_nacks_.size());
++  nack_module.OnReceivedPacket(10004);
++  EXPECT_EQ(10000u, sent_nacks_.size());
+   EXPECT_EQ(1, keyframes_requested_);
+ }
+ 
+diff --git a/pc/jitter_buffer_delay.cc b/pc/jitter_buffer_delay.cc
+index 60c38256c37d31963d2fcd314c1be1d140188e28..096ee564a0a241793251296b4e04b00834735ce7 100644
+--- a/pc/jitter_buffer_delay.cc
++++ b/pc/jitter_buffer_delay.cc
+@@ -20,7 +20,7 @@ namespace webrtc {
+ 
+ namespace {
+ constexpr int kDefaultDelay = 0;
+-constexpr int kMaximumDelayMs = 10000;
++constexpr int kMaximumDelayMs = 600000;
+ }  // namespace
+ 
+ void JitterBufferDelay::Set(std::optional<double> delay_seconds) {
+diff --git a/pc/jitter_buffer_delay_unittest.cc b/pc/jitter_buffer_delay_unittest.cc
+index 79c39fffb828f8eb11aaa149fb94b6ee6bf2291e..7feebd5ee06cfa1f7d9a02a0b684034c54ba5e3f 100644
+--- a/pc/jitter_buffer_delay_unittest.cc
++++ b/pc/jitter_buffer_delay_unittest.cc
+@@ -33,14 +33,12 @@ TEST_F(JitterBufferDelayTest, DefaultValue) {
+ }
+ 
+ TEST_F(JitterBufferDelayTest, Clamping) {
+-  // In current Jitter Buffer implementation (Audio or Video) maximum supported
+-  // value is 10000 milliseconds.
+-  delay_.Set(10.5);
+-  EXPECT_EQ(delay_.GetMs(), 10000);
++  delay_.Set(600.5);
++  EXPECT_EQ(delay_.GetMs(), 600000);
+ 
+   // Test int overflow.
+   delay_.Set(21474836470.0);
+-  EXPECT_EQ(delay_.GetMs(), 10000);
++  EXPECT_EQ(delay_.GetMs(), 600000);
+ 
+   delay_.Set(-21474836470.0);
+   EXPECT_EQ(delay_.GetMs(), 0);
+diff --git a/video/video_receive_stream2.cc b/video/video_receive_stream2.cc
+index bd1770456eb15c934776c16e5fc29b9bb761bfef..72149f4c65f6727d9dab9b4e5b60138b61402b27 100644
+--- a/video/video_receive_stream2.cc
++++ b/video/video_receive_stream2.cc
+@@ -105,7 +105,7 @@ namespace {
+ 
+ // The default delay before re-requesting a key frame to be sent.
+ constexpr TimeDelta kMinBaseMinimumDelay = TimeDelta::Zero();
+-constexpr TimeDelta kMaxBaseMinimumDelay = TimeDelta::Seconds(10);
++constexpr TimeDelta kMaxBaseMinimumDelay = TimeDelta::Seconds(600);
+ 
+ // Concrete instance of RecordableEncodedFrame wrapping needed content
+ // from EncodedFrame.
+diff --git a/video/video_receive_stream2_unittest.cc b/video/video_receive_stream2_unittest.cc
+index 63ece66733ce07af90fcbe0478c0ee3b1d553eff..ea75363809f316c0ade31f353b3e986f3a9b7000 100644
+--- a/video/video_receive_stream2_unittest.cc
++++ b/video/video_receive_stream2_unittest.cc
+@@ -345,8 +345,9 @@ TEST_P(VideoReceiveStream2Test, PlayoutDelay) {
+   EXPECT_EQ(400, timings.min_playout_delay.ms());
+ 
+   // Check base minimum delay validation.
+-  EXPECT_FALSE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(12345));
++  EXPECT_FALSE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(600001));
+   EXPECT_FALSE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(-1));
++  EXPECT_TRUE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(600000));
+   EXPECT_TRUE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(500));
+   timings = timing_->GetTimings();
+   EXPECT_EQ(500, timings.min_playout_delay.ms());
+diff --git a/video/video_stream_buffer_controller.cc b/video/video_stream_buffer_controller.cc
+index af68f3bae11a537674d8fb0237e26cbfb7696807..65f63c93ca4219b798e8222104205a56619612af 100644
+--- a/video/video_stream_buffer_controller.cc
++++ b/video/video_stream_buffer_controller.cc
+@@ -45,9 +45,11 @@ namespace webrtc {
+ namespace {
+ 
+ // Max number of frames the buffer will hold.
+-constexpr size_t kMaxFramesBuffered = 800;
++// Capacity for ten minutes at 60 fps. Storage grows only when callers request
++// a long playout delay; the default zero-delay path does not preallocate it.
++constexpr size_t kMaxFramesBuffered = 36'000;
+ // Max number of decoded frame info that will be saved.
+-constexpr int kMaxFramesHistory = 1 << 13;
++constexpr int kMaxFramesHistory = 1 << 16;
+ 
+ // Default value for the maximum decode queue size that is used when the
+ // low-latency renderer is used.

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steve Seguin <steve@seguin.email>
+Date: Sun, 9 Aug 2026 15:22:30 -0400
+Subject: fix(electroncapture): avoid ineffective NACK history claim
+
+
+diff --git a/media/engine/webrtc_video_engine.cc b/media/engine/webrtc_video_engine.cc
+index 3be63367739f974a756be97bb8bd65175c6b3b09..26260dffa22796a6e98b43e4af69e1396893f465 100644
+--- a/media/engine/webrtc_video_engine.cc
++++ b/media/engine/webrtc_video_engine.cc
+@@ -111,8 +111,7 @@ constexpr int64_t kUnsignaledSsrcCooldownMs = kNumMillisecsPerSec / 2;
+ 
+ // This constant is really an on/off, lower-level configurable NACK history
+ // duration hasn't been implemented.
+-// Retain sent packets for two minutes in the custom capture build.
+-const int kNackHistoryMs = 120000;
++const int kNackHistoryMs = 1000;
+ 
+ // Minimum time interval for logging stats.
+ const int64_t kStatsLogIntervalMs = 10000;
+diff --git a/media/engine/webrtc_video_engine_unittest.cc b/media/engine/webrtc_video_engine_unittest.cc
+index 6d0c3272256bb8d46d91dd04df79a98136e1d7b2..749406ac2b36c78e0e99e9829d3b157d9da5b1dc 100644
+--- a/media/engine/webrtc_video_engine_unittest.cc
++++ b/media/engine/webrtc_video_engine_unittest.cc
+@@ -4468,7 +4468,7 @@ TEST_F(WebRtcVideoChannelTest, SetDefaultSendCodecs) {
+   const VideoSendStream::Config& config = stream->GetConfig();
+ 
+   // Make sure NACK and FEC are enabled on the correct payload types.
+-  EXPECT_EQ(120000, config.rtp.nack.rtp_history_ms);
++  EXPECT_EQ(1000, config.rtp.nack.rtp_history_ms);
+   EXPECT_EQ(GetEngineCodec("ulpfec").id, config.rtp.ulpfec.ulpfec_payload_type);
+   EXPECT_EQ(GetEngineCodec("red").id, config.rtp.ulpfec.red_payload_type);
+ 

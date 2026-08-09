@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steve Seguin <steve@seguin.email>
+Date: Sun, 9 Aug 2026 15:06:33 -0400
+Subject: fix(electroncapture): complete ten-minute playout delay support
+
+
+diff --git a/modules/video_coding/timing/timing.h b/modules/video_coding/timing/timing.h
+index 64bfa613b979d09911755e99980583a355310fcd..b17a74e2563366b3d8d121b721b01565804fa8a1 100644
+--- a/modules/video_coding/timing/timing.h
++++ b/modules/video_coding/timing/timing.h
+@@ -57,7 +57,7 @@ class VCMTiming {
+     TimeDelta min_playout_delay = TimeDelta::Zero();
+     // Maximum total delay used when determining render time for a frame.
+     // Obtained from `playout-delay` RTP header extension.
+-    TimeDelta max_playout_delay = TimeDelta::Seconds(10);
++    TimeDelta max_playout_delay = TimeDelta::Seconds(600);
+     // Target total delay. Obtained from all the elements above.
+     TimeDelta stats_target_delay = TimeDelta::Zero();
+     // Current total delay. Obtained by smoothening the `target_delay`.
+diff --git a/modules/video_coding/timing/timing_unittest.cc b/modules/video_coding/timing/timing_unittest.cc
+index bbdd224c4892c50d8b39125a2138c0f9948cd45f..853b2c30441eb7d709de5704fa6891102da6cd8e 100644
+--- a/modules/video_coding/timing/timing_unittest.cc
++++ b/modules/video_coding/timing/timing_unittest.cc
+@@ -188,6 +188,20 @@ TEST(VCMTimingTest, GetMinPlayoutDelay) {
+   EXPECT_EQ(timing.min_playout_delay(), TimeDelta::Millis(123));
+ }
+ 
++TEST(VCMTimingTest, SupportsTenMinuteMinimumPlayoutDelay) {
++  FieldTrials field_trials = CreateTestFieldTrials();
++  SimulatedClock clock(Timestamp::Millis(100));
++  VCMTiming timing(&clock, field_trials);
++
++  timing.set_min_playout_delay(TimeDelta::Seconds(600));
++  timing.OnCompleteTemporalUnit(/*rtp_timestamp=*/0, clock.CurrentTime());
++
++  EXPECT_EQ(timing.GetTimings().max_playout_delay,
++            TimeDelta::Seconds(600));
++  EXPECT_EQ(timing.RenderTime(/*rtp_timestamp=*/0, kUnusedTimestamp),
++            clock.CurrentTime() + TimeDelta::Seconds(600));
++}
++
+ TEST(VCMTimingTest, InitialVideoDelayTimings) {
+   FieldTrials field_trials = CreateTestFieldTrials();
+   SimulatedClock clock(0);
+diff --git a/video/video_receive_stream2_unittest.cc b/video/video_receive_stream2_unittest.cc
+index ea75363809f316c0ade31f353b3e986f3a9b7000..6c206e33730054a6fa9d064b757958fc36bbea26 100644
+--- a/video/video_receive_stream2_unittest.cc
++++ b/video/video_receive_stream2_unittest.cc
+@@ -348,6 +348,9 @@ TEST_P(VideoReceiveStream2Test, PlayoutDelay) {
+   EXPECT_FALSE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(600001));
+   EXPECT_FALSE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(-1));
+   EXPECT_TRUE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(600000));
++  timings = timing_->GetTimings();
++  EXPECT_EQ(600000, timings.min_playout_delay.ms());
++  EXPECT_EQ(600000, timings.max_playout_delay.ms());
+   EXPECT_TRUE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(500));
+   timings = timing_->GetTimings();
+   EXPECT_EQ(500, timings.min_playout_delay.ms());

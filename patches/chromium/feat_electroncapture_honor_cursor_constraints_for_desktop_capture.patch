@@ -1,0 +1,767 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steve Seguin <steve@seguin.email>
+Date: Sun, 9 Aug 2026 13:28:27 -0400
+Subject: feat(electroncapture): honor cursor constraints for desktop capture
+
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 6f9b19c1193731b67f2f752140c96b446651e602..7504732ef7565e3a50a9885e21621e02ec153867 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -3075,6 +3075,8 @@ source_set("browser") {
+     ]
+     if (!is_ios) {
+       sources += [
++        "media/capture/desktop_capture_cursor_preferences.cc",
++        "media/capture/desktop_capture_cursor_preferences.h",
+         "media/capture/desktop_capture_device.cc",
+         "media/capture/desktop_capture_device.h",
+         "media/capture/mouse_cursor_overlay_controller.cc",
+diff --git a/content/browser/media/capture/desktop_capture_cursor_preferences.cc b/content/browser/media/capture/desktop_capture_cursor_preferences.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..b38e3ddc5be684c17cb8db295bf47b65f04ae3a1
+--- /dev/null
++++ b/content/browser/media/capture/desktop_capture_cursor_preferences.cc
+@@ -0,0 +1,113 @@
++#include "content/browser/media/capture/desktop_capture_cursor_preferences.h"
++
++#include <algorithm>
++#include <deque>
++
++#include "base/containers/flat_map.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "base/uuid.h"
++#include "build/buildflag.h"
++#include "content/public/browser/desktop_media_id.h"
++#include "media/mojo/mojom/display_media_information.mojom.h"
++
++namespace content::desktop_capture {
++namespace {
++
++#if BUILDFLAG(IS_WIN)
++struct CursorPreference {
++  CursorPreference(media::mojom::CursorCaptureType cursor,
++                   base::Uuid cursor_token)
++      : value(cursor), token(std::move(cursor_token)) {}
++
++  CursorPreference(const CursorPreference&) = default;
++  CursorPreference& operator=(const CursorPreference&) = default;
++
++  media::mojom::CursorCaptureType value;
++  base::Uuid token;
++};
++
++using CursorQueue = std::deque<CursorPreference>;
++
++base::Lock& CursorLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++base::flat_map<DesktopMediaID, CursorQueue>& CursorPreferences() {
++  static base::NoDestructor<base::flat_map<DesktopMediaID, CursorQueue>> prefs;
++  return *prefs;
++}
++#endif
++
++}  // namespace
++
++base::Uuid PushCursorPreference(const DesktopMediaID& source,
++                                media::mojom::CursorCaptureType cursor) {
++#if BUILDFLAG(IS_WIN)
++  if (source.is_null()) {
++    return {};
++  }
++  base::AutoLock guard(CursorLock());
++  const base::Uuid token = base::Uuid::GenerateRandomV4();
++  CursorPreferences()[source].emplace_back(cursor, token);
++  return token;
++#else
++  (void)source;
++  (void)cursor;
++  return {};
++#endif
++}
++
++media::mojom::CursorCaptureType PopCursorPreference(
++    const DesktopMediaID& source) {
++#if BUILDFLAG(IS_WIN)
++  base::AutoLock guard(CursorLock());
++  auto& preferences = CursorPreferences();
++  auto it = preferences.find(source);
++  if (it == preferences.end() || it->second.empty()) {
++    return media::mojom::CursorCaptureType::ALWAYS;
++  }
++  const media::mojom::CursorCaptureType cursor = it->second.front().value;
++  it->second.pop_front();
++  if (it->second.empty()) {
++    preferences.erase(it);
++  }
++  return cursor;
++#else
++  (void)source;
++  return media::mojom::CursorCaptureType::ALWAYS;
++#endif
++}
++
++void RemoveCursorPreference(const DesktopMediaID& source,
++                            const base::Uuid& token) {
++#if BUILDFLAG(IS_WIN)
++  if (!token.is_valid()) {
++    return;
++  }
++  base::AutoLock guard(CursorLock());
++  auto& preferences = CursorPreferences();
++  auto it = preferences.find(source);
++  if (it == preferences.end()) {
++    return;
++  }
++  CursorQueue& queue = it->second;
++  auto entry_it =
++      std::find_if(queue.begin(), queue.end(),
++                   [&token](const CursorPreference& pref) {
++                     return pref.token == token;
++                   });
++  if (entry_it != queue.end()) {
++    queue.erase(entry_it);
++    if (queue.empty()) {
++      preferences.erase(it);
++    }
++  }
++#else
++  (void)source;
++  (void)token;
++#endif
++}
++
++}  // namespace content::desktop_capture
+diff --git a/content/browser/media/capture/desktop_capture_cursor_preferences.h b/content/browser/media/capture/desktop_capture_cursor_preferences.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5ec9841dadc1bda73edf8ac3ca4e14c21c71101
+--- /dev/null
++++ b/content/browser/media/capture/desktop_capture_cursor_preferences.h
+@@ -0,0 +1,28 @@
++#ifndef CONTENT_BROWSER_MEDIA_CAPTURE_DESKTOP_CAPTURE_CURSOR_PREFERENCES_H_
++#define CONTENT_BROWSER_MEDIA_CAPTURE_DESKTOP_CAPTURE_CURSOR_PREFERENCES_H_
++
++#include "base/uuid.h"
++#include "content/common/content_export.h"
++
++namespace media::mojom {
++enum class CursorCaptureType : int32_t;
++}  // namespace media::mojom
++
++namespace content {
++
++struct DesktopMediaID;
++
++namespace desktop_capture {
++
++CONTENT_EXPORT base::Uuid PushCursorPreference(
++    const DesktopMediaID& source,
++    media::mojom::CursorCaptureType cursor);
++CONTENT_EXPORT media::mojom::CursorCaptureType PopCursorPreference(
++    const DesktopMediaID& source);
++CONTENT_EXPORT void RemoveCursorPreference(const DesktopMediaID& source,
++                                           const base::Uuid& token);
++
++}  // namespace desktop_capture
++}  // namespace content
++
++#endif  // CONTENT_BROWSER_MEDIA_CAPTURE_DESKTOP_CAPTURE_CURSOR_PREFERENCES_H_
+diff --git a/content/browser/media/capture/desktop_capture_cursor_preferences_unittest.cc b/content/browser/media/capture/desktop_capture_cursor_preferences_unittest.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..fee6565a7f713217f0329d01c715469d79b52354
+--- /dev/null
++++ b/content/browser/media/capture/desktop_capture_cursor_preferences_unittest.cc
+@@ -0,0 +1,44 @@
++#include "content/browser/media/capture/desktop_capture_cursor_preferences.h"
++
++#include "content/public/browser/desktop_media_id.h"
++#include "media/mojo/mojom/display_media_information.mojom.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace content::desktop_capture {
++namespace {
++
++TEST(DesktopCaptureCursorPreferencesTest, DefaultsToAlways) {
++  const DesktopMediaID source(DesktopMediaID::TYPE_SCREEN, 4100);
++  EXPECT_EQ(media::mojom::CursorCaptureType::ALWAYS,
++            PopCursorPreference(source));
++}
++
++TEST(DesktopCaptureCursorPreferencesTest, PopsPreferencesInOrder) {
++  const DesktopMediaID source(DesktopMediaID::TYPE_SCREEN, 4101);
++  PushCursorPreference(source, media::mojom::CursorCaptureType::NEVER);
++  PushCursorPreference(source, media::mojom::CursorCaptureType::MOTION);
++
++  EXPECT_EQ(media::mojom::CursorCaptureType::NEVER,
++            PopCursorPreference(source));
++  EXPECT_EQ(media::mojom::CursorCaptureType::MOTION,
++            PopCursorPreference(source));
++  EXPECT_EQ(media::mojom::CursorCaptureType::ALWAYS,
++            PopCursorPreference(source));
++}
++
++TEST(DesktopCaptureCursorPreferencesTest, RemovesPreferenceByToken) {
++  const DesktopMediaID source(DesktopMediaID::TYPE_WINDOW, 4102);
++  const base::Uuid removed =
++      PushCursorPreference(source, media::mojom::CursorCaptureType::NEVER);
++  PushCursorPreference(source, media::mojom::CursorCaptureType::MOTION);
++
++  RemoveCursorPreference(source, removed);
++
++  EXPECT_EQ(media::mojom::CursorCaptureType::MOTION,
++            PopCursorPreference(source));
++  EXPECT_EQ(media::mojom::CursorCaptureType::ALWAYS,
++            PopCursorPreference(source));
++}
++
++}  // namespace
++}  // namespace content::desktop_capture
+diff --git a/content/browser/media/capture/desktop_capture_device.cc b/content/browser/media/capture/desktop_capture_device.cc
+index 510b22b3af92559bf8d431ba9f6d198adbff133b..b5c173446dbe7d9535c7e010693306bc61d41ba8 100644
+--- a/content/browser/media/capture/desktop_capture_device.cc
++++ b/content/browser/media/capture/desktop_capture_device.cc
+@@ -22,6 +22,7 @@
+ #include "base/message_loop/message_pump_type.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/notreached.h"
++#include "base/logging.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/synchronization/lock.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -31,6 +32,7 @@
+ #include "base/timer/timer.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "content/browser/media/capture/desktop_capture_cursor_preferences.h"
+ #include "content/browser/media/capture/desktop_capture_device_uma_types.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -40,6 +42,7 @@
+ #include "content/public/common/content_switches.h"
+ #include "media/base/video_util.h"
+ #include "media/capture/content/capture_resolution_chooser.h"
++#include "media/mojo/mojom/display_media_information.mojom.h"
+ #include "media/webrtc/webrtc_features.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "services/device/public/mojom/wake_lock.mojom.h"
+@@ -111,6 +114,23 @@ void BindWakeLockProvider(
+   GetDeviceService().BindWakeLockProvider(std::move(receiver));
+ }
+ 
++void TraceCursorRouting(DesktopMediaID::Type source_type,
++                        media::mojom::CursorCaptureType cursor_mode,
++                        bool suppress_cursor,
++                        bool allow_wgc_screen,
++                        bool allow_wgc_window) {
++  TRACE_EVENT_INSTANT2("media", "DesktopCaptureCursorRouting",
++                       TRACE_EVENT_SCOPE_THREAD, "cursor_mode",
++                       static_cast<int>(cursor_mode), "suppress_cursor",
++                       suppress_cursor);
++  DVLOG(1) << "DesktopCaptureDevice::Create routing for source="
++           << DesktopMediaTypeToString(source_type)
++           << " cursor_mode=" << static_cast<int>(cursor_mode)
++           << " suppress_cursor=" << suppress_cursor
++           << " allow_wgc_screen=" << allow_wgc_screen
++           << " allow_wgc_window=" << allow_wgc_window;
++}
++
+ void LogDesktopCaptureFrameIsRefresh(DesktopMediaID::Type capturer_type,
+                                      bool is_refresh_frame) {
+   if (capturer_type == DesktopMediaID::TYPE_SCREEN) {
+@@ -957,7 +977,23 @@ std::unique_ptr<media::VideoCaptureDevice> DesktopCaptureDevice::Create(
+         source.type == DesktopMediaID::TYPE_SCREEN);
+ 
+   VLOG(1) << __func__ << "(source=" << source.ToString() << ")";
++  const media::mojom::CursorCaptureType cursor_capture_mode =
++      desktop_capture::PopCursorPreference(source);
++  const bool suppress_cursor =
++      cursor_capture_mode == media::mojom::CursorCaptureType::NEVER;
+   auto options = desktop_capture::CreateDesktopCaptureOptions();
++  auto make_composer =
++      [&](std::unique_ptr<webrtc::DesktopCapturer> base_capturer)
++          -> std::unique_ptr<webrtc::DesktopCapturer> {
++#if BUILDFLAG(IS_WIN)
++        if (suppress_cursor) {
++          return webrtc::DesktopAndCursorComposer::
++              CreateWithoutMouseCursorMonitor(std::move(base_capturer));
++        }
++#endif
++        return std::make_unique<webrtc::DesktopAndCursorComposer>(
++            std::move(base_capturer), options);
++      };
+   std::unique_ptr<webrtc::DesktopCapturer> capturer;
+   std::unique_ptr<media::VideoCaptureDevice> result;
+ 
+@@ -965,15 +1001,17 @@ std::unique_ptr<media::VideoCaptureDevice> DesktopCaptureDevice::Create(
+   options.set_allow_cropping_window_capturer(true);
+ 
+   // We prefer to allow the WGC and DXGI capturers to embed the cursor when
+-  // possible. The DXGI implementation uses this switch in combination with
+-  // internal checks for support of if it is possible to embed the cursor.
++  // possible unless the caller requested cursor suppression. The DXGI
++  // implementation uses this switch in combination with internal checks for
++  // whether it is possible to embed the cursor.
+   // Note that, very few graphical adapters support embedding the cursor into
+   // the captured frame in combination with DXGI; hence most cursors will be
+   // added separately by a desktop and cursor composer even if this option is
+   // set to true. GDI does not use this option.
+-  options.set_prefer_cursor_embedded(true);
++  options.set_prefer_cursor_embedded(!suppress_cursor);
+ 
+-  if (IsWgcEnabledForScreenCapture()) {
++  const bool allow_wgc_screen = IsWgcEnabledForScreenCapture();
++  if (allow_wgc_screen) {
+     options.set_allow_wgc_screen_capturer(true);
+ 
+     // 0Hz support is enabled for WGC window capture but disabled by default for
+@@ -988,7 +1026,8 @@ std::unique_ptr<media::VideoCaptureDevice> DesktopCaptureDevice::Create(
+       options.set_allow_wgc_zero_hertz(IsWgcZeroHzEnabledForScreenCapture());
+     }
+   }
+-  options.set_allow_wgc_window_capturer(true);
++  const bool allow_wgc_window = true;
++  options.set_allow_wgc_window_capturer(allow_wgc_window);
+   if (source.type == DesktopMediaID::TYPE_WINDOW) {
+     options.set_allow_wgc_zero_hertz(true);
+   }
+@@ -996,6 +1035,9 @@ std::unique_ptr<media::VideoCaptureDevice> DesktopCaptureDevice::Create(
+   options.set_wgc_require_border(
+       base::FeatureList::IsEnabled(features::kWebRtcWgcRequireBorder));
+ 
++  TraceCursorRouting(source.type, cursor_capture_mode, suppress_cursor,
++                     allow_wgc_screen, allow_wgc_window);
++
+   std::ostringstream string_stream;
+   string_stream << "DesktopCaptureOptions: options={prefer_cursor_embedded: "
+                 << options.prefer_cursor_embedded()
+@@ -1036,8 +1078,7 @@ std::unique_ptr<media::VideoCaptureDevice> DesktopCaptureDevice::Create(
+             options, /*for_snapshot=*/false);
+       }
+       if (screen_capturer && screen_capturer->SelectSource(source.id)) {
+-        capturer = std::make_unique<webrtc::DesktopAndCursorComposer>(
+-            std::move(screen_capturer), options);
++        capturer = make_composer(std::move(screen_capturer));
+         IncrementDesktopCaptureCounter(SCREEN_CAPTURER_CREATED);
+         IncrementDesktopCaptureCounter(
+             source.audio_share ? SCREEN_CAPTURER_CREATED_WITH_AUDIO
+@@ -1061,8 +1102,7 @@ std::unique_ptr<media::VideoCaptureDevice> DesktopCaptureDevice::Create(
+         window_capturer = desktop_capture::CreateWindowCapturer(options);
+       }
+       if (window_capturer && window_capturer->SelectSource(source.id)) {
+-        capturer = std::make_unique<webrtc::DesktopAndCursorComposer>(
+-            std::move(window_capturer), options);
++        capturer = make_composer(std::move(window_capturer));
+         IncrementDesktopCaptureCounter(WINDOW_CAPTURER_CREATED);
+       } else if (device_client) {
+         device_client->OnLog(
+diff --git a/content/browser/renderer_host/media/media_stream_manager.cc b/content/browser/renderer_host/media/media_stream_manager.cc
+index 2babe01b74eb0df5243699b100db05af4083fcfe..780fad76a72092cb0412e1b199a5dc70a8936598 100644
+--- a/content/browser/renderer_host/media/media_stream_manager.cc
++++ b/content/browser/renderer_host/media/media_stream_manager.cc
+@@ -32,6 +32,7 @@
+ #include "build/build_config.h"
+ #include "content/browser/child_process_security_policy_impl.h"
+ #include "content/browser/gpu/gpu_process_host.h"
++#include "content/browser/media/capture/desktop_capture_cursor_preferences.h"
+ #include "content/browser/media/capture/desktop_capture_device_uma_types.h"
+ #include "content/browser/media/media_devices_permission_checker.h"
+ #include "content/browser/media/media_devices_util.h"
+@@ -922,6 +923,27 @@ class MediaStreamManager::DeviceRequest {
+ 
+   PermissionController::SubscriptionId video_subscription_id;
+ 
++#if BUILDFLAG(IS_WIN)
++  void TrackCursorPreference(const DesktopMediaID& source,
++                             const base::Uuid& token) {
++    if (!token.is_valid()) {
++      return;
++    }
++    tracked_cursor_preferences_.emplace_back(source, token);
++  }
++
++  const std::vector<std::pair<DesktopMediaID, base::Uuid>>&
++  cursor_preferences() const {
++    return tracked_cursor_preferences_;
++  }
++
++  bool HasTrackedCursorPreferences() const {
++    return !tracked_cursor_preferences_.empty();
++  }
++
++  void ClearTrackedCursorPreferences() { tracked_cursor_preferences_.clear(); }
++#endif  // BUILDFLAG(IS_WIN)
++
+   virtual base::WeakPtr<DeviceRequest> GetWeakPtr() = 0;
+ 
+  private:
+@@ -987,6 +1009,10 @@ class MediaStreamManager::DeviceRequest {
+   std::string label_;
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+   std::unique_ptr<CapturedSurfaceController> captured_surface_controller_;
++#endif
++#if BUILDFLAG(IS_WIN)
++  std::vector<std::pair<DesktopMediaID, base::Uuid>>
++      tracked_cursor_preferences_;
+ #endif
+   bool captured_surface_control_active_ = false;
+ };
+@@ -2519,6 +2545,64 @@ void MediaStreamManager::CancelRequest(
+   DeleteRequest(request_it);  // Invalidates |label| and |request|.
+ }
+ 
++void MediaStreamManager::RegisterCursorPreferencesForRequest(
++    DeviceRequest* request,
++    const blink::mojom::StreamDevicesSet* stream_devices_override) {
++#if BUILDFLAG(IS_WIN)
++  if (!request) {
++    return;
++  }
++  if (request->HasTrackedCursorPreferences()) {
++    return;
++  }
++  const media::mojom::CursorCaptureType cursor_capture_type =
++      request->stream_controls().cursor_capture_type;
++  if (cursor_capture_type == media::mojom::CursorCaptureType::ALWAYS) {
++    return;
++  }
++  const blink::mojom::StreamDevicesSet& devices_set =
++      stream_devices_override ? *stream_devices_override
++                              : request->stream_devices_set;
++  for (const auto& devices : devices_set.stream_devices) {
++    if (!devices->video_device.has_value()) {
++      continue;
++    }
++    const blink::MediaStreamDevice& device = devices->video_device.value();
++    if (!blink::IsVideoDesktopCaptureMediaType(device.type)) {
++      continue;
++    }
++    const DesktopMediaID id = DesktopMediaID::Parse(device.id);
++    if (id.is_null()) {
++      continue;
++    }
++    DVLOG(1) << "RegisterCursorPreferencesForRequest source="
++             << id.ToString() << " cursor="
++             << static_cast<int>(cursor_capture_type);
++    const base::Uuid token =
++        desktop_capture::PushCursorPreference(id, cursor_capture_type);
++    request->TrackCursorPreference(id, token);
++  }
++#else
++  (void)request;
++  (void)stream_devices_override;
++#endif
++}
++
++void MediaStreamManager::ReleaseCursorPreferencesForRequest(
++    DeviceRequest* request) {
++#if BUILDFLAG(IS_WIN)
++  if (!request) {
++    return;
++  }
++  for (const auto& entry : request->cursor_preferences()) {
++    desktop_capture::RemoveCursorPreference(entry.first, entry.second);
++  }
++  request->ClearTrackedCursorPreferences();
++#else
++  (void)request;
++#endif
++}
++
+ void MediaStreamManager::DeleteRequest(
+     DeviceRequests::const_iterator request_it) {
+   DCHECK_CURRENTLY_ON(BrowserThread::IO);
+@@ -2526,6 +2610,7 @@ void MediaStreamManager::DeleteRequest(
+ 
+   SendLogMessage(base::StringPrintf("DeleteRequest([label=%s])",
+                                     request_it->first.c_str()));
++  ReleaseCursorPreferencesForRequest(request_it->second.get());
+ #if BUILDFLAG(IS_CHROMEOS)
+   if (request_it->second->IsGetAllScreensMedia()) {
+     GetUIThreadTaskRunner({})->PostTask(
+@@ -3158,6 +3243,8 @@ void MediaStreamManager::PanTiltZoomPermissionChecked(
+ 
+   request->PanTiltZoomPermissionChecked(label, pan_tilt_zoom_allowed);
+ 
++  RegisterCursorPreferencesForRequest(request);
++
+   if (request->IsGetAllScreensMedia()) {
+     return;
+   }
+@@ -3613,6 +3700,8 @@ void MediaStreamManager::HandleAccessRequestResponse(
+     return;
+   }
+ 
++  RegisterCursorPreferencesForRequest(request, &stream_devices_set);
++
+   // Process all newly-accepted devices for this request.
+   bool found_audio = false;
+   bool found_video = false;
+@@ -3746,6 +3835,9 @@ void MediaStreamManager::HandleChangeSourceRequestResponse(
+   DVLOG(1) << "HandleChangeSourceRequestResponse("
+            << ", {label = " << label << "})";
+ 
++  ReleaseCursorPreferencesForRequest(request);
++  RegisterCursorPreferencesForRequest(request, &stream_devices_set);
++
+   if (request->old_stream_devices_set.stream_devices.empty()) {
+     request->old_stream_devices_set.stream_devices.emplace_back(
+         blink::mojom::StreamDevices::New());
+diff --git a/content/browser/renderer_host/media/media_stream_manager.h b/content/browser/renderer_host/media/media_stream_manager.h
+index b98ae39c588455d8102bbca4c82dd09a6ef97918..964e1cf003730f129871af62aa1af9fcbaa03554 100644
+--- a/content/browser/renderer_host/media/media_stream_manager.h
++++ b/content/browser/renderer_host/media/media_stream_manager.h
+@@ -611,6 +611,10 @@ class CONTENT_EXPORT MediaStreamManager
+                                   const base::UnguessableToken& transfer_id,
+                                   TransferState transfer_state);
+   void CancelRequest(DeviceRequests::const_iterator request_it);
++  void RegisterCursorPreferencesForRequest(
++      DeviceRequest* request,
++      const blink::mojom::StreamDevicesSet* stream_devices_override = nullptr);
++  void ReleaseCursorPreferencesForRequest(DeviceRequest* request);
+   void DeleteRequest(DeviceRequests::const_iterator request_it);
+ 
+   // Prepare the request with label |label| by starting device enumeration if
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index a343523ea2de0d6fc952022c3c5a73b9ec52f26a..26861b32d35ac482c6b2cc620b9007c3f8861848 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3605,6 +3605,10 @@ test("content_unittests") {
+           [ "../browser/media/capture/desktop_capture_device_unittest.cc" ]
+     }
+ 
++    if (is_win) {
++      sources += [ "../browser/media/capture/desktop_capture_cursor_preferences_unittest.cc" ]
++    }
++
+     if (is_android) {
+       sources +=
+           [ "../browser/media/capture/desktop_capturer_android_unittest.cc" ]
+diff --git a/third_party/blink/common/mediastream/media_stream_mojom_traits.cc b/third_party/blink/common/mediastream/media_stream_mojom_traits.cc
+index 5fca73625a4f1f622adedc90a33a2b8f30a5d09a..a523701662b55bdd5261e248ba9273c7e2d60a23 100644
+--- a/third_party/blink/common/mediastream/media_stream_mojom_traits.cc
++++ b/third_party/blink/common/mediastream/media_stream_mojom_traits.cc
+@@ -114,6 +114,7 @@ bool StructTraits<blink::mojom::StreamControlsDataView, blink::StreamControls>::
+   out->dynamic_surface_switching_requested =
+       input.dynamic_surface_switching_requested();
+   out->exclude_monitor_type_surfaces = input.exclude_monitor_type_surfaces();
++  out->cursor_capture_type = input.cursor_capture_type();
+   return true;
+ }
+ 
+diff --git a/third_party/blink/public/common/mediastream/media_stream_controls.h b/third_party/blink/public/common/mediastream/media_stream_controls.h
+index 639dd9d504e56959b94d3cf381b0257f46d86a03..c334525f61a5857a2f05036c60dfd9dc6f5d1544 100644
+--- a/third_party/blink/public/common/mediastream/media_stream_controls.h
++++ b/third_party/blink/public/common/mediastream/media_stream_controls.h
+@@ -7,6 +7,7 @@
+ 
+ #include <string>
+ 
++#include "media/mojo/mojom/display_media_information.mojom.h"
+ #include "third_party/blink/public/common/common_export.h"
+ #include "third_party/blink/public/common/mediastream/media_stream_request.h"
+ 
+@@ -67,6 +68,8 @@ struct BLINK_COMMON_EXPORT StreamControls {
+   // the target of the tab-capture to the other tab.
+   bool dynamic_surface_switching_requested = true;
+   bool exclude_monitor_type_surfaces = false;
++  media::mojom::CursorCaptureType cursor_capture_type =
++      media::mojom::CursorCaptureType::ALWAYS;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/public/common/mediastream/media_stream_mojom_traits.h b/third_party/blink/public/common/mediastream/media_stream_mojom_traits.h
+index dcb41d4bacd6fe707b28237540ef06adc25fb231..0d4ccf762d7f467b68de614cb3fa9adfe5d5fdea 100644
+--- a/third_party/blink/public/common/mediastream/media_stream_mojom_traits.h
++++ b/third_party/blink/public/common/mediastream/media_stream_mojom_traits.h
+@@ -149,6 +149,11 @@ struct BLINK_COMMON_EXPORT
+     return controls.exclude_monitor_type_surfaces;
+   }
+ 
++  static media::mojom::CursorCaptureType cursor_capture_type(
++      const blink::StreamControls& controls) {
++    return controls.cursor_capture_type;
++  }
++
+   static bool Read(blink::mojom::StreamControlsDataView input,
+                    blink::StreamControls* out);
+ };
+diff --git a/third_party/blink/public/mojom/mediastream/media_stream.mojom b/third_party/blink/public/mojom/mediastream/media_stream.mojom
+index 987a0d30cc4390902a01c07f24d911be4a29ec09..d351eea69a02b26838569dd0e484e5415443e2d0 100644
+--- a/third_party/blink/public/mojom/mediastream/media_stream.mojom
++++ b/third_party/blink/public/mojom/mediastream/media_stream.mojom
+@@ -202,6 +202,7 @@ struct StreamControls {
+   PreferredDisplaySurface preferred_display_surface;
+   bool dynamic_surface_switching_requested;
+   bool exclude_monitor_type_surfaces;
++  media.mojom.CursorCaptureType cursor_capture_type;
+ };
+ 
+ // Results returned by a successful GetOpenDevice call.
+diff --git a/third_party/blink/renderer/modules/mediastream/media_constraints.cc b/third_party/blink/renderer/modules/mediastream/media_constraints.cc
+index 98e217a9b25fe10bf3c5a8ba53b49894f6ef0f93..0aa15324b1ecd283343d4cba026d259fd3292273 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_constraints.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_constraints.cc
+@@ -491,6 +491,7 @@ MediaTrackConstraintSetPlatform::MediaTrackConstraintSetPlatform()
+       restrict_own_audio("restrictOwnAudio"),
+       group_id("groupId"),
+       display_surface("displaySurface"),
++      cursor("cursor"),
+       exposure_compensation("exposureCompensation"),
+       exposure_time("exposureTime"),
+       color_temperature("colorTemperature"),
+@@ -532,6 +533,7 @@ Vector<const BaseConstraint*> MediaTrackConstraintSetPlatform::AllConstraints()
+           &device_id,
+           &group_id,
+           &display_surface,
++          &cursor,
+           &media_stream_source,
+           &disable_local_echo,
+           &suppress_local_audio_playback,
+diff --git a/third_party/blink/renderer/modules/mediastream/media_constraints.h b/third_party/blink/renderer/modules/mediastream/media_constraints.h
+index 1e64a17dfbe55f73dbdeab19ac6d0e0b4b4207e0..45addc83410c1dafbfbac2bc6138366c1381831f 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_constraints.h
++++ b/third_party/blink/renderer/modules/mediastream/media_constraints.h
+@@ -337,6 +337,7 @@ struct MediaTrackConstraintSetPlatform {
+   BooleanConstraint restrict_own_audio;
+   StringConstraint group_id;
+   StringConstraint display_surface;
++  StringConstraint cursor;  // "always", "motion", or "never"
+ 
+   // W3C Image Capture
+   DoubleConstraint exposure_compensation;
+diff --git a/third_party/blink/renderer/modules/mediastream/media_constraints_impl.cc b/third_party/blink/renderer/modules/mediastream/media_constraints_impl.cc
+index d3d11f398e2a4383d85ac91960e3ec22049f8a1c..8675ceb91f367b3a7acb84e4b6d9e15186534d5a 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_constraints_impl.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_constraints_impl.cc
+@@ -734,6 +734,15 @@ bool ValidateAndCopyConstraintSet(
+     }
+   }
+ 
++  if (constraints_in->hasCursor()) {
++    if (!ValidateAndCopyStringConstraint(constraints_in->cursor(),
++                                         naked_treatment,
++                                         constraint_buffer.cursor,
++                                         error_message)) {
++      return false;
++    }
++  }
++
+   if (constraints_in->hasSuppressLocalAudioPlayback()) {
+     CopyBooleanConstraint(constraints_in->suppressLocalAudioPlayback(),
+                           naked_treatment,
+diff --git a/third_party/blink/renderer/modules/mediastream/media_track_constraint_set.idl b/third_party/blink/renderer/modules/mediastream/media_track_constraint_set.idl
+index 67735235f3e2c1d3a87e4c3451301f7e58987da9..ec0c41b94b682e34fcdf95bde5e7162d2be714a0 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_track_constraint_set.idl
++++ b/third_party/blink/renderer/modules/mediastream/media_track_constraint_set.idl
+@@ -61,6 +61,8 @@ dictionary MediaTrackConstraintSet {
+     ConstrainDOMString displaySurface;
+     ConstrainBoolean suppressLocalAudioPlayback;
+     [RuntimeEnabled=RestrictOwnAudio] ConstrainBoolean restrictOwnAudio;
++    // Cursor capture preference: "always", "motion", or "never"
++    [RuntimeEnabled=GetDisplayMedia] ConstrainDOMString cursor;
+ 
+     // The "mandatory" and "_optional" members are retained for conformance
+     // with https://www.w3.org/TR/2013/WD-mediacapture-streams-20130903/
+diff --git a/third_party/blink/renderer/modules/mediastream/user_media_processor.cc b/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
+index dabfc02766f25bbbfdb9ff5c9418d206deada1f9..ecdf6c348da8261e8e58b0ae605641922470af39 100644
+--- a/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
++++ b/third_party/blink/renderer/modules/mediastream/user_media_processor.cc
+@@ -1014,6 +1014,8 @@ void UserMediaProcessor::SetupVideoInput() {
+   stream_controls->exclude_monitor_type_surfaces =
+       request->exclude_monitor_type_surfaces();
+ 
++  stream_controls->cursor_capture_type = request->cursor_capture_type();
++
+   if (blink::IsDeviceMediaType(video_controls.stream_type)) {
+     current_request_info_->StartTrace("GetVideoInputCapabilities");
+     GetMediaDevicesDispatcher()->GetVideoInputCapabilities(
+diff --git a/third_party/blink/renderer/modules/mediastream/user_media_request.cc b/third_party/blink/renderer/modules/mediastream/user_media_request.cc
+index ce75a00b19f91ad4ae16362eb6a2bf93e80d3015..a6f6222a64eecc09566e18613d03819f0770dc60 100644
+--- a/third_party/blink/renderer/modules/mediastream/user_media_request.cc
++++ b/third_party/blink/renderer/modules/mediastream/user_media_request.cc
+@@ -36,6 +36,7 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/stringprintf.h"
+ #include "media/base/media_switches.h"
++#include "media/mojo/mojom/display_media_information.mojom.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/public/platform/modules/webrtc/webrtc_logging.h"
+ #include "third_party/blink/renderer/bindings/core/v8/dictionary.h"
+@@ -406,6 +407,7 @@ UserMediaRequest* UserMediaRequest::Create(
+   }
+ 
+   std::string display_surface_constraint;
++  std::string cursor_constraint;
+   std::optional<bool> suppress_local_audio_playback;
+   std::optional<bool> restrict_own_audio;
+ 
+@@ -508,6 +510,12 @@ UserMediaRequest* UserMediaRequest::Create(
+           video.Basic().display_surface.Ideal()[0].Utf8();
+     }
+ 
++    // Read cursor constraint (always, motion, or never)
++    if (!video.IsNull() && video.Basic().cursor.HasIdeal() &&
++        video.Basic().cursor.Ideal().size() > 0) {
++      cursor_constraint = video.Basic().cursor.Ideal()[0].Utf8();
++    }
++
+     if (!audio.IsNull() &&
+         audio.Basic().suppress_local_audio_playback.HasIdeal()) {
+       suppress_local_audio_playback =
+@@ -651,6 +659,17 @@ UserMediaRequest* UserMediaRequest::Create(
+         "Media.GetDisplayMedia.Constraints.MonitorTypeSurfaces");
+   }
+ 
++  // Convert cursor constraint string to CursorCaptureType enum
++  // Default is ALWAYS (cursor visible in capture)
++  media::mojom::CursorCaptureType cursor_capture_type =
++      media::mojom::CursorCaptureType::ALWAYS;
++  if (cursor_constraint == "never") {
++    cursor_capture_type = media::mojom::CursorCaptureType::NEVER;
++  } else if (cursor_constraint == "motion") {
++    cursor_capture_type = media::mojom::CursorCaptureType::MOTION;
++  }
++  result->set_cursor_capture_type(cursor_capture_type);
++
+   result->set_suppress_local_audio_playback(
+       suppress_local_audio_playback.value_or(false));
+   if (media_type == UserMediaRequestType::kDisplayMedia) {
+diff --git a/third_party/blink/renderer/modules/mediastream/user_media_request.h b/third_party/blink/renderer/modules/mediastream/user_media_request.h
+index 2868fcf142dcfcc201e171a3dd1d77f5b336754c..bc24448e59440f63b6397b2f9f653caa8490c663 100644
+--- a/third_party/blink/renderer/modules/mediastream/user_media_request.h
++++ b/third_party/blink/renderer/modules/mediastream/user_media_request.h
+@@ -31,6 +31,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_MEDIASTREAM_USER_MEDIA_REQUEST_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_MEDIASTREAM_USER_MEDIA_REQUEST_H_
+ 
++#include "media/mojo/mojom/display_media_information.mojom.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_typedefs.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
+@@ -196,6 +197,13 @@ class MODULES_EXPORT UserMediaRequest final
+     return exclude_monitor_type_surfaces_;
+   }
+ 
++  void set_cursor_capture_type(media::mojom::CursorCaptureType value) {
++    cursor_capture_type_ = value;
++  }
++  media::mojom::CursorCaptureType cursor_capture_type() const {
++    return cursor_capture_type_;
++  }
++
+   void set_suppress_local_audio_playback(bool value) {
+     suppress_local_audio_playback_ = value;
+   }
+@@ -246,6 +254,8 @@ class MODULES_EXPORT UserMediaRequest final
+       mojom::blink::PreferredDisplaySurface::NO_PREFERENCE;
+   bool dynamic_surface_switching_requested_ = true;
+   bool exclude_monitor_type_surfaces_ = false;
++  media::mojom::CursorCaptureType cursor_capture_type_ =
++      media::mojom::CursorCaptureType::ALWAYS;
+   bool suppress_local_audio_playback_ = false;
+   bool restrict_own_audio_ = false;
+   const bool auto_select_all_screens_ = false;

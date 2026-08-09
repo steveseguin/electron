@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steve Seguin <steve@seguin.email>
+Date: Sun, 9 Aug 2026 15:56:47 -0400
+Subject: fix(electroncapture): preserve transparent window activation
+
+
+diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
+index 3f9709e09deda5877e4d97239b48b6bb29c8c30e..ea5ea6259d4965125e7f5b2f6696ad33dd411ce8 100644
+--- a/ui/views/win/hwnd_message_handler.cc
++++ b/ui/views/win/hwnd_message_handler.cc
+@@ -1005,8 +1005,11 @@ void HWNDMessageHandler::FrameTypeChanged() {
+ }
+ 
+ void HWNDMessageHandler::PaintAsActiveChanged() {
++  // Creation-time transparency is a layered window, not a Mica-style frame.
++  const bool initially_translucent =
++      ::GetProp(hwnd(), ui::kWindowTranslucent) != nullptr;
+   if (!delegate_->HasNonClientView() || !delegate_->CanActivate() ||
+-      (!delegate_->HasFrame() && !is_translucent_) ||
++      (!delegate_->HasFrame() && (!is_translucent_ || initially_translucent)) ||
+       (delegate_->GetFrameMode() == FrameMode::CUSTOM_DRAWN)) {
+     return;
+   }
+@@ -2483,7 +2486,10 @@ LRESULT HWNDMessageHandler::OnNCActivate(UINT message,
+   // In that case, it's necessary to call |DefWindowProc|, but we can
+   // pass -1 in the lParam to prevent any non-client area elements from
+   // being displayed.
+-  if ((!delegate_->HasFrame() && !is_translucent_) ||
++  // Creation-time transparency is a layered window, not a Mica-style frame.
++  const bool initially_translucent =
++      ::GetProp(hwnd(), ui::kWindowTranslucent) != nullptr;
++  if ((!delegate_->HasFrame() && (!is_translucent_ || initially_translucent)) ||
+       delegate_->GetFrameMode() == FrameMode::CUSTOM_DRAWN) {
+     SetMsgHandled(TRUE);
+     return TRUE;

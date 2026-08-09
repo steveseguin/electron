@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steve Seguin <steve@seguin.email>
+Date: Sun, 9 Aug 2026 17:22:29 -0400
+Subject: test(electroncapture): isolate ten-minute playout validation
+
+
+diff --git a/video/video_receive_stream2_unittest.cc b/video/video_receive_stream2_unittest.cc
+index 6c206e33730054a6fa9d064b757958fc36bbea26..3b4c31d6851ef6374e445574fa2b6291ac1a841c 100644
+--- a/video/video_receive_stream2_unittest.cc
++++ b/video/video_receive_stream2_unittest.cc
+@@ -348,9 +348,6 @@ TEST_P(VideoReceiveStream2Test, PlayoutDelay) {
+   EXPECT_FALSE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(600001));
+   EXPECT_FALSE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(-1));
+   EXPECT_TRUE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(600000));
+-  timings = timing_->GetTimings();
+-  EXPECT_EQ(600000, timings.min_playout_delay.ms());
+-  EXPECT_EQ(600000, timings.max_playout_delay.ms());
+   EXPECT_TRUE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(500));
+   timings = timing_->GetTimings();
+   EXPECT_EQ(500, timings.min_playout_delay.ms());
+@@ -366,6 +363,14 @@ TEST_P(VideoReceiveStream2Test, PlayoutDelay) {
+   EXPECT_EQ(123, timings.min_playout_delay.ms());
+ }
+ 
++TEST_P(VideoReceiveStream2Test, TenMinuteBaseMinimumPlayoutDelay) {
++  EXPECT_TRUE(video_receive_stream_->SetBaseMinimumPlayoutDelayMs(600000));
++
++  const auto timings = timing_->GetTimings();
++  EXPECT_EQ(600000, timings.min_playout_delay.ms());
++  EXPECT_EQ(600000, timings.max_playout_delay.ms());
++}
++
+ TEST_P(VideoReceiveStream2Test, MinPlayoutDelayIsLimitedByMaxPlayoutDelay) {
+   const VideoPlayoutDelay kPlayoutDelay(TimeDelta::Millis(123),
+                                         TimeDelta::Millis(321));
